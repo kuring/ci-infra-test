@@ -40,6 +40,19 @@ def formal_job():
     ]
 
 
+def recovery_path(step):
+    argument = re.search(r'--recovery-file "([^"]+)"', step["run"])
+    if argument is None:
+        raise ValueError("Formal drain step is missing its recovery-file argument")
+    path = argument.group(1)
+    variable = re.fullmatch(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})", path)
+    if variable:
+        path = step.get("env", {}).get(variable.group(1) or variable.group(2))
+    if not isinstance(path, str) or not path or re.search(r"\$(?!\{\{)", path):
+        raise ValueError("Formal recovery-file path must resolve from step env without shell expansion")
+    return path
+
+
 def generate_workflow(key, output, runners):
     source = formal_job()
     job = {k: copy.deepcopy(source[k]) for k in ("if", "timeout-minutes", "concurrency")}
@@ -48,8 +61,10 @@ def generate_workflow(key, output, runners):
     job["concurrency"]["group"] = "osdc-service-cancel-" + key
     # The local worker's guard replaces the staging input boundary; a PR event
     # has no reusable-workflow inputs.cluster value.
-    job["if"] = job["if"].replace("inputs.cluster == 'meta-staging-aws-uw1' && ", "")
-    job["if"] = job["if"].replace(" }}", " && github.event.action == 'opened' }}")
+    condition = re.fullmatch(r"\$\{\{\s*inputs\.cluster == '[^']+' && (.+?)\s*\}\}", job["if"])
+    if condition is None or "inputs.cluster" in condition.group(1):
+        raise ValueError("Unsupported formal drain job cluster condition")
+    job["if"] = "${{ " + condition.group(1) + " && github.event.action == 'opened' }}"
     prefix = " ".join(
         shlex.quote(str(p)) for p in ["just", "--justfile", kind.LOCAL / "justfile", "kind-drain-service-step"]
     )
@@ -64,18 +79,19 @@ def generate_workflow(key, output, runners):
         "run": run("prepare"),
     }
     drain = copy.deepcopy(next(s for s in source["steps"] if s.get("id") == "drain"))
-    recovery_file = re.search(r'--recovery-file "([^"]+)"', drain["run"])
-    if recovery_file is None:
-        raise ValueError("Formal drain step is missing its recovery-file argument")
-    recovery_path = recovery_file.group(1)
+    path = recovery_path(drain)
     drain["run"] = run("cancel")
     # runner.temp is only available in step env, as in the formal workflow.
     # The worker reads the owner-only PAT locally instead of a YAML secret.
     drain["env"].pop("GH_TOKEN")
-    drain["env"]["OSDC_DRAIN_RECOVERY_FILE"] = recovery_path
+    drain["env"]["CLUSTER"] = kind.LOCAL_CLUSTER
+    drain["env"]["OSDC_DRAIN_RECOVERY_FILE"] = path
     restore = copy.deepcopy(next(s for s in source["steps"] if s.get("id") == "restore"))
+    if recovery_path(restore) != path:
+        raise ValueError("Formal drain and restore recovery-file paths differ")
     restore["run"] = run("restore")
-    restore.setdefault("env", {})["OSDC_DRAIN_RECOVERY_FILE"] = recovery_path
+    restore.setdefault("env", {})["CLUSTER"] = kind.LOCAL_CLUSTER
+    restore.setdefault("env", {})["OSDC_DRAIN_RECOVERY_FILE"] = path
     job["steps"] = [prepare, drain, restore]
     successor = {
         "name": "Acquire released lock",

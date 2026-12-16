@@ -319,59 +319,6 @@ def test_reserve_activation_follows_upstream_taint_baseline(local, monkeypatch):
     assert events == ["upstream", "kind-activate-reserve"]
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_startup_wakeup_is_explicit_once_and_requires_positive_capacity(local, monkeypatch, enabled):
-    values = args(local)
-    values.startup_wakeup = enabled
-    test = module.KindDrainTest(values, "abc")
-    test.deadline = 123
-    test.desired = {module.LABEL: 3}
-    monkeypatch.setattr(module.DrainTest, "inflight_ready", lambda self: False)
-    monkeypatch.setattr(test, "scale_sets", lambda: [{"metadata": {"name": module.LABEL}, "spec": {"maxRunners": 3}}])
-    monkeypatch.setattr(test, "check_probe", lambda items: module.LABEL)
-    caps = Mock(return_value={module.LABEL: 0})
-    monkeypatch.setattr(test, "capacities", caps)
-    wakeup = Mock()
-    monkeypatch.setattr(test, "wakeup", wakeup)
-    if enabled:
-        with pytest.raises(ValueError, match="positive capacity"):
-            test.inflight_ready()
-        wakeup.assert_not_called()
-        caps.return_value = {module.LABEL: 3}
-        test.deadline = None
-        with pytest.raises(RuntimeError, match="active controller deadline"):
-            test.inflight_ready()
-        test.deadline = 123
-    assert not test.inflight_ready()
-    assert not test.inflight_ready()
-    if enabled:
-        wakeup.assert_called_once_with("inflight", 1, 123)
-    else:
-        wakeup.assert_not_called()
-
-
-def test_startup_comparison_never_wakes_an_assigned_job_or_retries_uncertain_write(local, monkeypatch):
-    values = args(local)
-    values.startup_wakeup = True
-    test = module.KindDrainTest(values, "abc")
-    test.deadline = 123
-    test.desired = {module.LABEL: 3}
-    monkeypatch.setattr(module.DrainTest, "inflight_ready", lambda self: False)
-    wakeup = Mock(side_effect=subprocess.TimeoutExpired("gh", 1))
-    monkeypatch.setattr(test, "wakeup", wakeup)
-    test.assigned_phases.add("inflight")
-    assert not test.inflight_ready()
-    wakeup.assert_not_called()
-    test.assigned_phases.clear()
-    monkeypatch.setattr(test, "scale_sets", lambda: [{"metadata": {"name": module.LABEL}, "spec": {"maxRunners": 3}}])
-    monkeypatch.setattr(test, "check_probe", lambda items: module.LABEL)
-    monkeypatch.setattr(test, "capacities", lambda expected: {module.LABEL: 3})
-    with pytest.raises(subprocess.TimeoutExpired):
-        test.inflight_ready()
-    assert not test.inflight_ready()
-    assert wakeup.call_count == 1
-
-
 def test_acceptance_wait_reuses_upstream_deadline_scope(monkeypatch):
     calls = []
 

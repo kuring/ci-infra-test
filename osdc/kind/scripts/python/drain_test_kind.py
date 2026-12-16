@@ -346,7 +346,6 @@ class KindDrainTest(DrainTest):
         self.probe_label = LABEL
         self.repository = REPOSITORY
         self.branch = f"codex/osdc-drain-test-kind-{key}"
-        self.startup_wakeup_sent = False
         self.env_overrides.update(
             {
                 "KUBECONFIG": str(ROOT / "kubeconfig"),
@@ -397,26 +396,6 @@ class KindDrainTest(DrainTest):
         # after upstream recorded the old worker's taint and UID baseline.
         self.recipe("kind-activate-reserve")
 
-    def inflight_ready(self):
-        if super().inflight_ready():
-            return True
-        if not getattr(self.args, "startup_wakeup", False) or "inflight" in self.assigned_phases:
-            return False
-        if not self.startup_wakeup_sent:
-            items = self.scale_sets()
-            require_limits(runner_limits(items), self.desired)
-            target = self.check_probe(items)
-            if self.capacities({target}).get(target, 0) <= 0:
-                raise ValueError("Waiting for positive capacity before the explicit Kind startup wakeup")
-            if self.deadline is None:
-                raise RuntimeError("Kind startup wakeup requires an active controller deadline")
-            # Record intent before writes so uncertain API responses cannot
-            # inject repeated traffic. Original job IDs remain upstream-owned.
-            self.startup_wakeup_sent = True
-            logging.info("Kind-only comparison: injecting one explicit inflight startup wakeup")
-            self.wakeup("inflight", 1, self.deadline)
-        return False
-
     def run(self):
         if getattr(self.args, "action", "test") != "probe":
             self.recipe("kind-prepare-workers")
@@ -443,9 +422,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["render", "install", "test", "restore", "probe"])
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument(
-        "--startup-wakeup", action="store_true", help="Opt-in Kind comparison: inject one startup traffic pulse"
-    )
     parser.add_argument("--run-timeout", type=positive, default=RUN_TIMEOUT)
     parser.add_argument("--cleanup-timeout", type=positive, default=CLEANUP_TIMEOUT)
     parser.add_argument("--restore-timeout", type=positive, default=RESTORE_TIMEOUT)

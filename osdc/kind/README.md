@@ -142,17 +142,8 @@ just kind-drain test --start-timeout 600 --finish-timeout 600
 可用参数还有 `--drain-timeout`（默认 180 秒）、`--observe-seconds`（默认 60 秒）。
 旧 `--simulate-drain-noop` 参数在上游已无对应实现，已移除，避免无效的反向控制。
 
-默认保持上游原始启动行为。如果 GitHub 的原始 inflight 长期 queued，而 listener 已报告
-正容量，可在保存原始失败后运行显式对照：
-
-```bash
-just kind-drain test --startup-wakeup --start-timeout 900 --finish-timeout 900
-```
-
-该本地开关仅在原始 inflight 尚未分配且 limits/advertised capacity 正确时，调用上游
-`wakeup` 注入一次新任务流量。不会重跑或替换原始 job，不在 drain 窗口发送流量，
-写入结果不确定时也不会重复发送。后续 resume 阶段沿用上游自己的唤醒行为。
-启用此对照后通过，必须记录为“额外启动流量下通过”，不能据此宣告原始启动问题已解决。
+Kind 复用上游的启动与恢复流程，直接等待原始 inflight 和 held 任务调度。
+上游已移除唤醒接口，Kind 同步移除了依赖该接口的 `--startup-wakeup` 对照选项。
 
 通过标准保持上游语义：inflight 在 drain 后成功完成；maxRunners 与 listener advertised
 capacity 同时归零；三个 held 任务在 60 秒观察期间保持 queued 且没有 runner；
@@ -180,7 +171,7 @@ Docker 镜像从上游 `pyproject.toml` / `uv.lock` 安装锁定依赖，构建�
 - SIGTERM 取消处于 drained 状态的控制器，核对没有 inline resume，然后由新进程恢复。
 - SIGKILL 控制器并保留带 ownership token 的真实 recipe 进程，由新进程通过 `/proc`
   找到并停止它，再恢复完整 limits map 与正 advertised capacity，持续复查容量未被写回零。
-- 下一进程回收专用固定分支上的旧 PR、原始/唤醒运行和分支，并成功创建新 canary；
+- 下一进程回收专用固定分支上的旧 PR、工作流运行和分支，并成功创建新 canary；
   另测“有分支、无 PR”的中断残留。整个过程保留相似名称的对照分支并核对其内容未变。
 
 专用固定分支为 `codex/osdc-drain-recovery-kind`；只在 `kuring/ci-infra` 创建临时资源，
