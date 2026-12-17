@@ -531,7 +531,9 @@ def pytest_suite(component: str) -> None:
             restore(reload_janitor=component == "janitor")
 
 
-def prepare_pr(run_key: str, workflow: str, base: str, record: dict) -> int:
+def prepare_pr(
+    run_key: str, workflow: str, base: str, record: dict, *, state: Path | None = None, prefix: str = "osdc-kind-load/"
+) -> int:
     head = api(f"git/ref/heads/{base}")["object"]["sha"]
     tree = api(f"git/commits/{head}")["tree"]["sha"]
     github_entry = next((e for e in api(f"git/trees/{tree}")["tree"] if e["path"] == ".github"), None)
@@ -554,8 +556,9 @@ def prepare_pr(run_key: str, workflow: str, base: str, record: dict) -> int:
         {"message": f"[NO REVIEW][NO MERGE] OSDC kind load {run_key}", "tree": root_tree, "parents": [head]},
         method="POST",
     )["sha"]
-    record["branch"] = f"osdc-kind-load/{run_key}"
-    write_json(STATE / "github-run.json", record)
+    record["branch"] = f"{prefix}{run_key}"
+    record["sha"] = commit
+    write_json((state or STATE) / "github-run.json", record)
     api("git/refs", {"ref": f"refs/heads/{record['branch']}", "sha": commit}, method="POST")
     pr = api(
         "pulls",
@@ -568,7 +571,7 @@ def prepare_pr(run_key: str, workflow: str, base: str, record: dict) -> int:
         method="POST",
     )
     record.update(pr=pr["number"], url=pr["html_url"])
-    write_json(STATE / "github-run.json", record)
+    write_json((state or STATE) / "github-run.json", record)
     print(f"Temporary load-test PR: {pr['html_url']}")
     return pr["number"]
 
@@ -591,7 +594,7 @@ def local_runner_names() -> set[str]:
     return names
 
 
-def cleanup_github(record: dict) -> None:
+def cleanup_github(record: dict, *, state: Path | None = None) -> None:
     if record.get("repo") != REPO or not record.get("run_key"):
         raise ValueError("Recovery record does not belong to this local profile")
     errors = []
@@ -625,10 +628,10 @@ def cleanup_github(record: dict) -> None:
             api(f"git/refs/heads/{record['branch']}", method="DELETE")
         except RuntimeError as exc:
             # A failed create or already-completed cleanup must be idempotent.
-            if "HTTP 404" not in str(exc):
+            if "HTTP 404" not in str(exc) and "Reference does not exist (HTTP 422)" not in str(exc):
                 errors.append(str(exc))
     record["cleanup_complete"] = not errors
-    write_json(STATE / "github-run.json", record)
+    write_json((state or STATE) / "github-run.json", record)
     if errors:
         raise RuntimeError("GitHub cleanup failed: " + "; ".join(errors))
 

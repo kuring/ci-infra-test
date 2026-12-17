@@ -149,11 +149,11 @@ def nodepool_documents() -> list[dict]:
     ]
 
 
-def runner_values(image: str, proxy: dict | None = None) -> dict:
+def runner_values(image: str, proxy: dict | None = None, *, label: str = LABEL, pool: str = POOL) -> dict:
     values = {
         "githubConfigUrl": f"https://github.com/{REPO}",
         "githubConfigSecret": "osdc-slow-github",
-        "runnerScaleSetName": LABEL,
+        "runnerScaleSetName": label,
         "runnerGroup": "default",
         "minRunners": 0,
         "maxRunners": 3,
@@ -172,8 +172,8 @@ def runner_values(image: str, proxy: dict | None = None) -> dict:
                                 "CAPACITY_AWARE_ENABLED": "true",
                                 "CAPACITY_AWARE_PROACTIVE_CAPACITY": "3",
                                 "CAPACITY_AWARE_MAX_BURST_CAPACITY": "3",
-                                "CAPACITY_AWARE_NODE_FLEET": POOL,
-                                "CAPACITY_AWARE_RUNNER_NODE_FLEET": POOL,
+                                "CAPACITY_AWARE_NODE_FLEET": pool,
+                                "CAPACITY_AWARE_RUNNER_NODE_FLEET": pool,
                                 "CAPACITY_AWARE_WORKFLOW_CPU": "150m",
                                 "CAPACITY_AWARE_WORKFLOW_MEMORY": "128Mi",
                                 "CAPACITY_AWARE_RUNNER_CPU": "200m",
@@ -195,7 +195,7 @@ def runner_values(image: str, proxy: dict | None = None) -> dict:
         },
         "template": {
             "spec": {
-                "nodeSelector": {"node-fleet": POOL},
+                "nodeSelector": {"node-fleet": pool},
                 "containers": [
                     {
                         "name": "runner",

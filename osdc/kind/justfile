@@ -156,3 +156,5 @@ kind-drain-service-step action *args:
     set -euo pipefail
     source "{{OSDC}}/scripts/mise-activate.sh"
     uv run --frozen "{{LOCAL}}/scripts/python/drain_service_cancel.py" --worker "{{action}}" {{args}}
+
+import 'load-test/recipes.just'
