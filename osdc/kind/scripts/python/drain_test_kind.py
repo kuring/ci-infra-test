@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
@@ -30,6 +31,7 @@ from drain_test_run import (  # noqa: E402
     CLEANUP_TIMEOUT,
     RESTORE_TIMEOUT,
     RUN_TIMEOUT,
+    CheckResult,
     DrainTest,
     api,
     command,
@@ -46,7 +48,7 @@ LABEL = "osdc-kind-drain"
 VERSION = "0.14.1-jeanschmidt.20"
 
 
-def wait_for(description, check, timeout, poll=10):
+def wait_for(description: str, check: Callable[[], CheckResult], timeout: float, poll: float = 10) -> None:
     # Acceptance orchestration outside a controller still needs bounded waits.
     # Reuse the upstream deadline implementation with a fresh, isolated scope.
     waiter = DrainTest.__new__(DrainTest)
@@ -403,17 +405,19 @@ class KindDrainTest(DrainTest):
             return
         self.prepare()
         require_limits(runner_limits(self.scale_sets()), self.desired)
-        self.wait_for("listener metrics available", lambda: bool(self.capacities()), self.args.drain_timeout)
+        self.wait_for(
+            "listener metrics available", lambda: CheckResult(bool(self.capacities())), self.args.drain_timeout
+        )
         self.draining = True
         self.recipe("drain-runners")
         self.wait_for("zero runner limits and advertised capacity", self.drained, self.args.drain_timeout)
         self.resume()
 
-        def restored():
+        def restored() -> CheckResult:
             require_limits(runner_limits(self.scale_sets()), self.desired)
             if not any(self.capacities().values()):
                 raise ValueError("Waiting for the local warm reservation to advertise capacity")
-            return True
+            return CheckResult(True)
 
         self.wait_for("configured limits and local advertised capacity restored", restored, self.args.drain_timeout)
 

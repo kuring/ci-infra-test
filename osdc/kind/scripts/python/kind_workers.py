@@ -5,7 +5,7 @@ import json
 import logging
 
 import drain_test_kind as kind
-from drain_test_run import REFRESH_TAINT_KEY
+from drain_test_run import REFRESH_TAINT_KEY, CheckResult
 
 PRIMARY = "osdc-drain-local-worker"
 RESERVE = "osdc-drain-local-worker2"
@@ -36,11 +36,12 @@ def guard(*, allow_legacy=False):
 
 def workloads_gone():
     pods = json.loads(kind.kube("get", "pods", "-n", "arc-runners", "-o", "json"))["items"]
-    return not any(
+    busy = any(
         pod["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "runner"
         or pod["metadata"].get("labels", {}).get("runner-pod")
         for pod in pods
     )
+    return CheckResult(not busy)
 
 
 def reset():

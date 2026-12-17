@@ -269,26 +269,37 @@ def test_cli_render_prints_generated_files(local, monkeypatch, capsys):
 
 
 def test_probe_checks_real_limits_and_capacity_without_github(local, monkeypatch):
+    import drain_test_run
+
+    clock = Mock()
+    clock.monotonic.return_value = 0
+
+    def advance(seconds):
+        clock.monotonic.return_value += seconds
+
+    clock.sleep.side_effect = advance
+    monkeypatch.setattr(drain_test_run, "time", clock)
     values = args(local)
     values.action = "probe"
     test = module.KindDrainTest(values, "abc")
     test.desired = {module.LABEL: 3}
     monkeypatch.setattr(test, "prepare", Mock())
     monkeypatch.setattr(test, "scale_sets", lambda: [{"metadata": {"name": module.LABEL}, "spec": {"maxRunners": 3}}])
-    monkeypatch.setattr(test, "drained", Mock(return_value=True))
+    monkeypatch.setattr(test, "drained", Mock(return_value=module.CheckResult(True)))
     caps = Mock(return_value={module.LABEL: 1})
     monkeypatch.setattr(test, "capacities", caps)
     recipe = Mock()
     monkeypatch.setattr(test, "recipe", recipe)
     resume = Mock()
     monkeypatch.setattr(test, "resume", resume)
-    monkeypatch.setattr(test, "wait_for", lambda description, check, timeout: check())
     test.run()
     recipe.assert_called_once_with("drain-runners")
     resume.assert_called_once()
-    caps.side_effect = [{module.LABEL: 1}, {module.LABEL: 0}]
-    with pytest.raises(ValueError, match="warm reservation"):
+    # Metrics are available before drain, then stay at zero for every restore poll.
+    resume.side_effect = lambda: setattr(caps, "return_value", {module.LABEL: 0})
+    with pytest.raises(TimeoutError, match="warm reservation"):
         test.run()
+    assert clock.monotonic() == values.drain_timeout
 
 
 def test_kind_full_test_uses_shared_run(local, monkeypatch):
@@ -324,13 +335,21 @@ def test_acceptance_wait_reuses_upstream_deadline_scope(monkeypatch):
 
     def wait(self, description, check, timeout, poll):
         assert self.deadline is None
-        calls.append((description, check(), timeout, poll))
+        calls.append((description, check().passed, timeout, poll))
         self.deadline = 123
 
     monkeypatch.setattr(module.DrainTest, "wait_for", wait)
-    module.wait_for("first", lambda: True, 4, poll=0.1)
-    module.wait_for("second", lambda: False, 8)
+    module.wait_for("first", lambda: module.CheckResult(True), 4, poll=0.1)
+    module.wait_for("second", lambda: module.CheckResult(False), 8)
     assert calls == [("first", True, 4, 0.1), ("second", False, 8, 10)]
+
+
+def test_acceptance_wait_retries_pending_and_preserves_detail(caplog):
+    check = Mock(side_effect=[module.CheckResult(False, "starting"), module.CheckResult(True, "online")])
+    with caplog.at_level("INFO"):
+        module.wait_for("runner", check, 5, poll=0)
+    assert check.call_count == 2
+    assert caplog.messages == ["Waiting for runner: starting", "PASS: runner: online"]
 
 
 def test_upstream_import_is_the_configured_checkout():
@@ -392,7 +411,7 @@ def test_local_completed_keeps_upstream_group_validation(local, monkeypatch, gro
     }
     monkeypatch.setattr(module, "api", Mock(return_value={"jobs": [job]}))
     if group in {"Default", "default"}:
-        assert test.completed("inflight", 1)
+        assert test.completed("inflight", 1).passed
     else:
         with pytest.raises(RuntimeError, match="did not succeed"):
             test.completed("inflight", 1)

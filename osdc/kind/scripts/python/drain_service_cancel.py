@@ -20,7 +20,7 @@ import yaml
 from drain_recovery_kind import RecoveryKind, controller_args, require, save, verify_restored
 from drain_test_checks import require_limits, runner_limits
 from drain_test_kind import wait_for
-from drain_test_run import WORKFLOW_NAME_PREFIX, run_controller
+from drain_test_run import WORKFLOW_NAME_PREFIX, CheckResult, run_controller
 from service_runner import NativeRunner, runner_archive
 
 
@@ -140,7 +140,9 @@ def worker(action, output, key):
         require(args.recovery_file.is_file(), "Recovery handoff file is missing")
         run_controller(test, restore_only=True)
         wait_for(
-            "positive advertised capacity after CI cancellation", lambda: test.capacities().get(kind.LABEL, 0) > 0, 120
+            "positive advertised capacity after CI cancellation",
+            lambda: CheckResult(test.capacities().get(kind.LABEL, 0) > 0),
+            120,
         )
         require(
             not test.recorded_drain_groups(json.loads(args.recovery_file.read_text())["token"]),
@@ -193,7 +195,7 @@ def queue_successor(test):
 
     def found():
         result[:] = [r for r in test.runs() if r["id"] != test.run_id]
-        return bool(result)
+        return CheckResult(bool(result))
 
     wait_for("successor workflow queued", found, 120, poll=3)
     require(len(result) == 1, "Unexpected additional service workflow")
@@ -209,7 +211,7 @@ def exercise(test, output, runners):
         state = test.api(f"actions/runs/{original}")
         if state["status"] == "completed":
             raise RuntimeError("Service workflow ended before drained checkpoint")
-        return (output / "drained.json").exists()
+        return CheckResult((output / "drained.json").exists(), f"workflow_status={state['status']}")
 
     wait_for("actual CI job drained Kind", drained, 1000, poll=3)
     require_limits(runner_limits(test.scale_sets()), {kind.LABEL: 0})
@@ -243,7 +245,7 @@ def exercise(test, output, runners):
         )
         if not (output / "restore-finished.json").exists():
             require(not (output / "successor-start.json").exists(), "Successor ran before restore completed")
-        return state["status"] == "completed"
+        return CheckResult(state["status"] == "completed", f"workflow_status={state['status']}")
 
     try:
         wait_for("cancelled workflow reached terminal state", finished, 360, poll=3)
@@ -260,7 +262,7 @@ def exercise(test, output, runners):
     require((output / "restore-finished.json").exists(), "Recovery did not complete")
     wait_for(
         "successor acquired released lock",
-        lambda: test.api(f"actions/runs/{successor}")["status"] == "completed",
+        lambda: CheckResult(test.api(f"actions/runs/{successor}")["status"] == "completed"),
         180,
         poll=3,
     )
@@ -344,7 +346,7 @@ def run_suite(output):
                     test.cancel_run(run)
             wait_for(
                 "service workflows stopped before fallback/runner cleanup",
-                lambda: all(r["status"] == "completed" for r in test.runs()),
+                lambda: CheckResult(all(r["status"] == "completed" for r in test.runs())),
                 360,
                 poll=5,
             )
@@ -376,22 +378,16 @@ def run_suite(output):
             raise RuntimeError("; ".join(cleanup_errors))
     require(passed, "Server cancellation acceptance failed")
     verify_restored(test, test.desired)
-    wait_for(
-        "probe runs completed after service cancellation",
-        lambda: all(
-            r["status"] == "completed"
-            for r in cleanup.api(f"actions/runs?event=pull_request&branch={cleanup.branch}&per_page=100")[
-                "workflow_runs"
-            ]
-        ),
-        180,
-    )
+
+    def probes_finished():
+        runs = cleanup.api(f"actions/runs?event=pull_request&branch={cleanup.branch}&per_page=100")["workflow_runs"]
+        return CheckResult(all(r["status"] == "completed" for r in runs))
+
+    wait_for("probe runs completed after service cancellation", probes_finished, 180)
 
     def pods_gone():
-        return not any(
-            p["metadata"]["name"].startswith(kind.LABEL + "-")
-            for p in json.loads(test.kube("get", "pods", "-n", "arc-runners", "-o", "json"))["items"]
-        )
+        pods = json.loads(test.kube("get", "pods", "-n", "arc-runners", "-o", "json"))["items"]
+        return CheckResult(not any(p["metadata"]["name"].startswith(kind.LABEL + "-") for p in pods))
 
     wait_for("owned runner/job Pods removed", pods_gone, 180)
     save(

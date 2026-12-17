@@ -21,7 +21,7 @@ from uuid import uuid4
 import drain_test_kind as kind
 from drain_test_checks import require_limits, runner_limits
 from drain_test_kind import wait_for
-from drain_test_run import CLEANUP_TIMEOUT, RESTORE_TIMEOUT, RUN_TIMEOUT, run_controller
+from drain_test_run import CLEANUP_TIMEOUT, RESTORE_TIMEOUT, RUN_TIMEOUT, CheckResult, run_controller
 
 BRANCH = "codex/osdc-drain-recovery-kind"
 
@@ -64,7 +64,7 @@ class RecoveryKind(kind.KindDrainTest):
 
     def drained(self, **kwargs):
         result = super().drained(**kwargs)
-        if result and self.checkpoint:
+        if result.passed and self.checkpoint:
             save(
                 self.directory / "drained.json",
                 {
@@ -92,7 +92,7 @@ def worker(action, directory, key):
     elif action == "restore":
         run_controller(test, restore_only=True)
         require_limits(runner_limits(test.scale_sets()), test.desired)
-        wait_for("advertised capacity restored", lambda: test.capacities().get(kind.LABEL, 0) > 0, 180)
+        wait_for("advertised capacity restored", lambda: CheckResult(test.capacities().get(kind.LABEL, 0) > 0), 180)
         save(directory / "restored.json", {"pid": os.getpid(), "limits": test.desired, "capacities": test.capacities()})
     else:
         test.prepare()
@@ -174,7 +174,7 @@ def cancellation_case(test, directory, sig, env):
         def ready():
             if child.poll() is not None:
                 raise RuntimeError(f"Controller exited {child.returncode} before drain; see {directory / 'cancel.log'}")
-            return (directory / "drained.json").exists()
+            return CheckResult((directory / "drained.json").exists())
 
         wait_for("controller reached drained checkpoint", ready, 1000, poll=2)
         before = json.loads((directory / "drained.json").read_text())
@@ -239,7 +239,7 @@ def cancellation_case(test, directory, sig, env):
         )
         wait_for(
             "all old and new owned runs completed",
-            lambda: all(r["status"] == "completed" for r in all_runs(test)),
+            lambda: CheckResult(all(r["status"] == "completed" for r in all_runs(test))),
             180,
             poll=5,
         )
@@ -312,7 +312,11 @@ def run_suite(output):
             exact_ref(test, sentinel) == sentinel_before,
             "Acceptance failed: exact_ref(test, sentinel) == sentinel_before",
         )
-        wait_for("orphan case runs completed", lambda: all(r["status"] == "completed" for r in all_runs(test)), 180)
+        wait_for(
+            "orphan case runs completed",
+            lambda: CheckResult(all(r["status"] == "completed" for r in all_runs(test))),
+            180,
+        )
         verify_restored(test, test.desired)
         current = {s["metadata"]["name"]: s for s in test.scale_sets()}
         for original in baseline:
@@ -335,7 +339,7 @@ def run_suite(output):
 
     def runner_pods_gone():
         pods = json.loads(test.kube("get", "pods", "-n", "arc-runners", "-o", "json"))["items"]
-        return not any(p["metadata"]["name"].startswith(kind.LABEL + "-") for p in pods)
+        return CheckResult(not any(p["metadata"]["name"].startswith(kind.LABEL + "-") for p in pods))
 
     wait_for("owned runner/job pods removed", runner_pods_gone, 180)
     save(

@@ -2,7 +2,7 @@ import argparse, base64, contextlib, json, logging, os, re, time
 from uuid import uuid4
 import yaml
 import drain_test_kind as m
-from drain_test_run import command, run_controller, wait_for
+from drain_test_run import CheckResult, command, run_controller
 
 NAME='osdc-classic-diagnostic'
 OUT=m.ROOT/'diagnosis'
@@ -26,7 +26,7 @@ class RoutingProbe(m.KindDrainTest):
             if any(j.get('runner_id') or j['status'] not in ('queued','waiting') for j in jobs):
                 self.record(stage+'-dispatch')
                 logging.info('FIRST DISPATCH STAGE: %s',stage)
-                try:wait_for('all original held jobs complete after '+stage,lambda:self.completed('held',3),120,poll=5)
+                try:self.wait_for('all original held jobs complete after '+stage,lambda:self.completed('held',3),120,poll=5)
                 finally:self.record(stage+'-completion')
                 return True
             remaining=deadline-time.monotonic()
@@ -71,14 +71,14 @@ exec ./run.sh
             logging.info('Classic resources: %s',command(['just','--justfile',str(OPS),'apply'],cwd=m.UPSTREAM,timeout=90).stdout.strip())
             def offline():
                 runners=self.named_runners()
-                if len(runners)!=1:return False
+                if len(runners)!=1:return CheckResult(False)
                 r=runners[0]
                 assert r['status']=='offline' and m.LABEL not in [x['name'] for x in r['labels']]
-                self.classic_id=r['id'];return True
-            wait_for('diagnostic runner registered offline with unmatched label',offline,90,poll=3)
+                self.classic_id=r['id'];return CheckResult(True)
+            self.wait_for('diagnostic runner registered offline with unmatched label',offline,90,poll=3)
             if self.observe('registered-offline-unmatched'):return
             command(['just','--justfile',str(OPS),'start'],cwd=m.UPSTREAM,timeout=60)
-            wait_for('diagnostic runner online with unmatched label',lambda:any(r['id']==self.classic_id and r['status']=='online' for r in self.named_runners()),90,poll=3)
+            self.wait_for('diagnostic runner online with unmatched label',lambda:CheckResult(any(r['id']==self.classic_id and r['status']=='online' for r in self.named_runners())),90,poll=3)
             if self.observe('online-unmatched'):return
             self.api(f'actions/runners/{self.classic_id}/labels',{'labels':[m.LABEL]},'POST')
             logging.info('Added matching label %s to owned runner id=%s',m.LABEL,self.classic_id)
@@ -104,7 +104,7 @@ exec ./run.sh
             try:
                 for run in self.runs():
                     if run['status']!='completed':self.api(f"actions/runs/{run['id']}/cancel",method='POST')
-                wait_for('owned workflow completed before diagnostic cleanup',lambda:all(r['status']=='completed' for r in self.runs()),90,poll=5)
+                self.wait_for('owned workflow completed before diagnostic cleanup',lambda:CheckResult(all(r['status']=='completed' for r in self.runs())),90,poll=5)
                 logging.info('Classic cleanup: %s',command(['just','--justfile',str(OPS),'cleanup'],cwd=m.UPSTREAM,timeout=210).stdout.strip())
                 for r in self.named_runners():self.api(f"actions/runners/{r['id']}",method='DELETE')
                 assert not self.named_runners()

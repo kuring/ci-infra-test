@@ -10,6 +10,7 @@ import urllib.request
 from pathlib import Path
 
 from drain_test_kind import wait_for
+from drain_test_run import CheckResult
 
 
 def runner_archive(test, cache):
@@ -77,7 +78,7 @@ class NativeRunner:
             )
         wait_for(
             "native runner online: " + self.name,
-            lambda: any(r["status"] == "online" for r in self.registrations()),
+            lambda: CheckResult(any(r["status"] == "online" for r in self.registrations())),
             120,
             poll=3,
         )

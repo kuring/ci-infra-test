@@ -1,7 +1,7 @@
 import argparse, json, logging, os, subprocess
 from uuid import uuid4
 import drain_test_kind as m
-from drain_test_run import command, run_controller, wait_for
+from drain_test_run import CheckResult, command, run_controller
 from drain_test_checks import require_limits, runner_limits
 
 OUT=m.ROOT/'diagnosis'
@@ -19,7 +19,7 @@ class StaticControl(m.KindDrainTest):
         assert len(pods)==1
         env={x['name']:x.get('value') for x in pods[0]['spec']['containers'][0].get('env',[])}
         if env.get('CAPACITY_AWARE_ENABLED')!='false':raise ValueError('Capacity monitor not disabled')
-        return True
+        return CheckResult(True)
     def record(self,stage):
         data={'experiment':'static-capacity-control','stage':stage,'pr':self.pr,'run_id':self.run_id,'jobs':[{k:j.get(k) for k in ('id','name','status','conclusion','runner_id','runner_name','started_at','completed_at')} for j in self.jobs()] if self.run_id else []}
         path=OUT/f'{self.run_key}-static-{stage}.json';path.write_text(json.dumps(data,indent=2));path.chmod(0o600)
@@ -30,17 +30,17 @@ class StaticControl(m.KindDrainTest):
         result=command(['just','--justfile',str(OPS),'install-static'],cwd=m.UPSTREAM,timeout=360)
         logging.info('Static install completed: %s',result.stdout.strip())
         self.prepare();self.check_probe(self.scale_sets())
-        wait_for('static listener configured maxRunners=3 and capacity-aware disabled',lambda:self.static_limits(self.desired),180)
+        self.wait_for('static listener configured maxRunners=3 and capacity-aware disabled',lambda:self.static_limits(self.desired),180)
         self.record('configured');self.create_pr()
-        wait_for('canary workflow created',self.find_run,120)
-        wait_for('static control in-flight job executing',self.inflight_ready,self.args.start_timeout)
+        self.wait_for('canary workflow created',self.find_run,120)
+        self.wait_for('static control in-flight job executing',self.inflight_ready,self.args.start_timeout)
         self.draining=True
         self.drain=subprocess.Popen(['just','drain-runners',self.cluster],cwd=self.args.root_dir,env={**self.env,'OSDC_DRAIN_TIMEOUT_SECS':'300'},start_new_session=True)
-        wait_for('static ARS and listener maxRunners=0',lambda:self.static_limits({m.LABEL:0}),180)
+        self.wait_for('static ARS and listener maxRunners=0',lambda:self.static_limits({m.LABEL:0}),180)
         self.api(f'pulls/{self.pr}',{'body':f'OSDC_DRAIN_RELEASE_{self.run_key}'},'PATCH')
-        wait_for('static control in-flight job succeeds',lambda:self.completed('inflight',1),180)
+        self.wait_for('static control in-flight job succeeds',lambda:self.completed('inflight',1),180)
         if self.drain.wait(timeout=180)!=0:raise RuntimeError('Static drain failed')
-        wait_for('static control held jobs queued',self.held_ready,120)
+        self.wait_for('static control held jobs queued',self.held_ready,120)
         self.record('queued-while-drained')
         import time
         deadline=time.monotonic()+60
@@ -50,9 +50,9 @@ class StaticControl(m.KindDrainTest):
             if remaining<=0:break
             time.sleep(min(5,remaining))
         self.resume()
-        wait_for('static listener configured maxRunners=3 after resume',lambda:self.static_limits(self.desired),180)
+        self.wait_for('static listener configured maxRunners=3 after resume',lambda:self.static_limits(self.desired),180)
         self.record('after-resume')
-        try:wait_for('static control held jobs succeed after undrain',lambda:self.completed('held',3),180)
+        try:self.wait_for('static control held jobs succeed after undrain',lambda:self.completed('held',3),180)
         finally:self.record('end')
     def cleanup(self):
         ok=super().cleanup()
@@ -60,7 +60,7 @@ class StaticControl(m.KindDrainTest):
             try:
                 result=command(['just','--justfile',str(OPS),'restore-capacity-aware'],cwd=m.UPSTREAM,timeout=360)
                 logging.info('Restored original capacity-aware configuration: %s',result.stdout.strip())
-                wait_for('original advertised capacity restored to 3',lambda:self.capacities().get(m.LABEL)==3,180)
+                self.wait_for('original advertised capacity restored to 3',lambda:CheckResult(self.capacities().get(m.LABEL)==3),180)
                 self.static_installed=False
             except Exception:logging.exception('Capacity-aware restoration needs retry');return False
         return ok

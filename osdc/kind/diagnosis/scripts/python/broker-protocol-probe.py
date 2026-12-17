@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 import requests
 import drain_test_kind as m
-from drain_test_run import run_controller, wait_for
+from drain_test_run import CheckResult, run_controller
 
 OUT=m.ROOT/'diagnosis'
 PATH='_apis/runtime/runnerscalesets'
@@ -113,8 +113,8 @@ jobs:
     def run(self):
         self.connect()
         self.poll(self.initial,'before-jobs')
-        self.create_pr();wait_for('protocol workflow created',self.find_run,120)
-        wait_for('three protocol jobs queued without a runner',self.held_ready,120)
+        self.create_pr();self.wait_for('protocol workflow created',self.find_run,120)
+        self.wait_for('three protocol jobs queued without a runner',self.held_ready,120)
         self.trace('jobs_queued',pr=self.pr,workflow_run_id=self.run_id,job_ids=[j['id'] for j in self.jobs()])
         if self.initial==0:
             self.poll(0,'jobs-queued-at-zero')
@@ -152,9 +152,10 @@ jobs:
       - name: Fresh routing diagnostic
         run: echo "Fresh routing diagnostic"
 '''
-            fresh.create_pr()
-            wait_for('fresh protocol workflow created',fresh.find_run,120)
-            wait_for('fresh protocol job visible',lambda:len(fresh.jobs())==1,120)
+            with fresh.deadline_scope(self.deadline):
+                fresh.create_pr()
+                fresh.wait_for('fresh protocol workflow created', fresh.find_run, 120)
+                fresh.wait_for('fresh protocol job visible', lambda: CheckResult(len(fresh.jobs()) == 1), 120)
             self.trace('fresh_job_created',fresh_pr=fresh.pr,fresh_run_id=fresh.run_id,fresh_job_ids=[j['id'] for j in fresh.jobs()])
             for attempt in range(3):
                 self.poll(3,'old-and-fresh-jobs-coexist')
@@ -201,7 +202,7 @@ jobs:
         ok=super().cleanup() and fresh_ok
         if self.created_intent and self.connection:
             try:
-                if self.run_id:wait_for('owned protocol workflow completed before scale-set deletion',lambda:all(r['status']=='completed' for r in self.runs()),90,poll=5)
+                if self.run_id:self.wait_for('owned protocol workflow completed before scale-set deletion',lambda:CheckResult(all(r['status']=='completed' for r in self.runs())),90,poll=5)
                 if not self.scale_id:
                     rows=self.admin(query={'runnerGroupId':self.group_id,'name':self.name}).get('value',[])
                     assert len(rows)<=1

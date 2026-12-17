@@ -1,8 +1,8 @@
-import argparse, base64, contextlib, json, logging, os, re, time
+import argparse, base64, contextlib, json, logging, os, re
 from uuid import uuid4
 import yaml
 import drain_test_kind as m
-from drain_test_run import command, run_controller, wait_for
+from drain_test_run import CheckResult, command, run_controller
 
 NAME = 'osdc-classic-diagnostic'
 OUT = m.ROOT / 'diagnosis'
@@ -49,9 +49,9 @@ class ClassicProbe(m.KindDrainTest):
                 selected=[j for j in jobs if j['id'] in self.original_ids and j.get('runner_name')==NAME]
                 if selected:
                     logging.info('Original queued task picked by classic runner: %s',json.dumps([{k:j.get(k) for k in ('id','name','status','conclusion','runner_id','runner_name')} for j in selected]))
-                return any(j.get('conclusion')=='success' for j in selected)
+                return CheckResult(any(j.get('conclusion')=='success' for j in selected))
             try:
-                wait_for('original queued job succeeds on temporary classic runner',picked,180,poll=10)
+                self.wait_for('original queued job succeeds on temporary classic runner',picked,180,poll=10)
                 self.record('classic-success')
             except TimeoutError:
                 self.record('classic-timeout')
@@ -70,7 +70,7 @@ class ClassicProbe(m.KindDrainTest):
             try:
                 for run in self.runs():
                     if run['status']!='completed':self.api(f"actions/runs/{run['id']}/cancel",method='POST')
-                wait_for('owned workflow completed before classic cleanup',lambda:all(r['status']=='completed' for r in self.runs()),90,poll=5)
+                self.wait_for('owned workflow completed before classic cleanup',lambda:CheckResult(all(r['status']=='completed' for r in self.runs())),90,poll=5)
                 result=command(['just','--justfile',str(OPS),'cleanup'],cwd=m.UPSTREAM,timeout=210)
                 logging.info('Classic cleanup: %s',result.stdout.strip())
                 for runner in self.named_runners():

@@ -92,7 +92,7 @@ def test_reset_refuses_to_mutate_before_previous_workloads_are_gone(nodes, monke
 @pytest.mark.parametrize("labels", [{"app.kubernetes.io/component": "runner"}, {"runner-pod": "runner"}, {}])
 def test_workload_gate_includes_runner_and_workflow_pods(labels, monkeypatch):
     monkeypatch.setattr(module.kind, "kube", lambda *args: json.dumps({"items": [{"metadata": {"labels": labels}}]}))
-    assert module.workloads_gone() == (not labels)
+    assert module.workloads_gone().passed == (not labels)
 
 
 @pytest.mark.parametrize("invalid", ["no-taint", "wrong-value", "wrong-effect", "reserve-eligible", "reserve-tainted"])
